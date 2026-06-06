@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>待機電力削減シミュレータ</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-emerald-50 text-gray-900 min-h-screen">
+<header class="bg-emerald-700 text-white p-4">
+  <h1 class="text-xl font-bold">待機電力削減シミュレータ</h1>
+  <p class="text-sm opacity-90">家電12種の待機電力から年間電気代とCO2を試算・優先カット推奨</p>
+</header>
+
+<main class="max-w-4xl mx-auto p-4 space-y-6">
+  <section class="bg-white rounded-lg shadow p-4" aria-labelledby="settings-h">
+    <h2 id="settings-h" class="text-lg font-bold mb-3">共通設定</h2>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <div>
+        <label for="price" class="block font-semibold mb-1">電力単価（円/kWh）</label>
+        <input id="price" type="number" step="0.1" min="10" max="100" value="31" class="w-full border rounded p-2">
+      </div>
+      <div>
+        <label for="co2factor" class="block font-semibold mb-1">CO2排出係数（kg-CO2/kWh）</label>
+        <input id="co2factor" type="number" step="0.01" min="0" max="1" value="0.46" class="w-full border rounded p-2">
+      </div>
+    </div>
+  </section>
+
+  <section class="bg-white rounded-lg shadow p-4" aria-labelledby="devices-h">
+    <h2 id="devices-h" class="text-lg font-bold mb-3">家電別 待機電力</h2>
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead class="bg-gray-100">
+          <tr>
+            <th class="p-2 text-left">家電</th>
+            <th class="p-2 text-right">待機W</th>
+            <th class="p-2 text-right">通電h/日</th>
+            <th class="p-2 text-right">kWh/年</th>
+            <th class="p-2 text-right">円/年</th>
+          </tr>
+        </thead>
+        <tbody id="dev-tbody"></tbody>
+      </table>
+    </div>
+    <div class="mt-3 flex gap-2 flex-wrap">
+      <button id="calc" class="bg-emerald-700 text-white px-4 py-2 rounded hover:bg-emerald-800 focus:outline focus:outline-2">再計算</button>
+      <button id="save" class="bg-gray-600 text-white px-4 py-2 rounded hover:bg-gray-700">設定保存</button>
+      <button id="reset" class="bg-red-50 text-red-700 px-4 py-2 rounded border border-red-200">初期値に戻す</button>
+    </div>
+  </section>
+
+  <section class="bg-white rounded-lg shadow p-4" aria-labelledby="result-h" aria-live="polite">
+    <h2 id="result-h" class="text-lg font-bold mb-3">サマリ</h2>
+    <dl class="grid grid-cols-2 gap-x-4 gap-y-2 mb-4">
+      <dt class="text-gray-600">合計待機電力（W）</dt><dd id="t-w" class="font-mono text-right">-</dd>
+      <dt class="text-gray-600">年間消費電力</dt><dd id="t-kwh" class="font-mono text-right">-</dd>
+      <dt class="text-gray-600">年間電気代</dt><dd id="t-cost" class="font-mono text-right font-bold text-emerald-700 text-lg">-</dd>
+      <dt class="text-gray-600">年間CO2排出量</dt><dd id="t-co2" class="font-mono text-right font-bold text-emerald-700 text-lg">-</dd>
+    </dl>
+    <h3 class="font-bold mt-3 mb-2">優先カット推奨 TOP3（コスト降順）</h3>
+    <ol id="top3" class="list-decimal pl-5 space-y-1"></ol>
+    <div class="mt-4 p-3 bg-emerald-100 rounded">
+      <p class="font-semibold">全カット時の年間削減額: <span id="all-cost" class="font-mono">-</span></p>
+      <p class="font-semibold">全カット時の年間CO2削減量: <span id="all-co2" class="font-mono">-</span></p>
+    </div>
+  </section>
+
+  <p class="text-xs text-gray-500">注記: 待機電力は機種・設定により異なる参考値です。電力単価・CO2排出係数は地域・契約・電源構成で異なります。本試算は概算で実際の削減効果を保証しません。</p>
+</main>
+
+<script>
+"use strict";
+const KEY = "standby-power-killer-v1";
+const DEFAULTS = [
+  {id:"tv", name:"テレビ", w:0.3, h:22},
+  {id:"recorder", name:"レコーダ", w:5.5, h:24},
+  {id:"pc", name:"PC（スリープ）", w:2.0, h:16},
+  {id:"modem", name:"モデム", w:5.0, h:24},
+  {id:"router", name:"ルータ", w:4.0, h:24},
+  {id:"microwave", name:"電子レンジ", w:1.2, h:24},
+  {id:"toilet", name:"温水洗浄便座", w:5.0, h:24},
+  {id:"ac", name:"エアコン", w:1.5, h:20},
+  {id:"audio", name:"オーディオ", w:1.0, h:22},
+  {id:"printer", name:"プリンタ", w:1.5, h:24},
+  {id:"kettle", name:"電気ポット", w:25.0, h:24},
+  {id:"charger", name:"充電器（無負荷）", w:0.3, h:20},
+];
+
+function load(){
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY)||"{}");
+    return Object.assign({devices: structuredClone(DEFAULTS), price:31, co2:0.46}, s);
+  } catch(e){ return {devices: structuredClone(DEFAULTS), price:31, co2:0.46}; }
+}
+let state = load();
+
+function renderTable(){
+  const tbody = document.getElementById("dev-tbody");
+  tbody.innerHTML = "";
+  state.devices.forEach((d, idx) => {
+    const tr = document.createElement("tr");
+    tr.className = "border-b";
+    tr.innerHTML = `
+      <td class="p-2"><label for="w-${d.id}" class="sr-only">${d.name} 待機電力W</label>${d.name}</td>
+      <td class="p-2 text-right"><input id="w-${d.id}" data-idx="${idx}" data-k="w" type="number" step="0.1" min="0" max="100" value="${d.w}" class="w-20 border rounded p-1 text-right" aria-label="${d.name}の待機W"></td>
+      <td class="p-2 text-right"><input id="h-${d.id}" data-idx="${idx}" data-k="h" type="number" step="0.5" min="0" max="24" value="${d.h}" class="w-20 border rounded p-1 text-right" aria-label="${d.name}の通電時間"></td>
+      <td class="p-2 text-right" id="kwh-${d.id}">-</td>
+      <td class="p-2 text-right" id="cost-${d.id}">-</td>
+    `;
+    tbody.appendChild(tr);
+  });
+  tbody.querySelectorAll("input").forEach(inp => {
+    inp.addEventListener("input", e => {
+      const idx = parseInt(e.target.dataset.idx);
+      const k = e.target.dataset.k;
+      state.devices[idx][k] = parseFloat(e.target.value) || 0;
+      calc();
+    });
+  });
+}
+
+function calc(){
+  const price = parseFloat(document.getElementById("price").value) || 0;
+  const co2f = parseFloat(document.getElementById("co2factor").value) || 0;
+  state.price = price; state.co2 = co2f;
+  let totalW = 0, totalKwh = 0, totalCost = 0, totalCo2 = 0;
+  const rows = state.devices.map(d => {
+    // kWh/年 = W × h/日 × 365 / 1000
+    const kwh = d.w * d.h * 365 / 1000;
+    const cost = kwh * price;
+    const co2 = kwh * co2f;
+    document.getElementById(`kwh-${d.id}`).textContent = kwh.toFixed(1);
+    document.getElementById(`cost-${d.id}`).textContent = "¥" + Math.round(cost).toLocaleString();
+    totalW += d.w;
+    totalKwh += kwh;
+    totalCost += cost;
+    totalCo2 += co2;
+    return {name: d.name, cost, kwh};
+  });
+  document.getElementById("t-w").textContent = totalW.toFixed(1) + " W";
+  document.getElementById("t-kwh").textContent = totalKwh.toFixed(1) + " kWh";
+  document.getElementById("t-cost").textContent = "¥" + Math.round(totalCost).toLocaleString();
+  document.getElementById("t-co2").textContent = totalCo2.toFixed(1) + " kg-CO2";
+  const top3 = [...rows].sort((a,b) => b.cost - a.cost).slice(0,3);
+  document.getElementById("top3").innerHTML = top3.map(r => `<li>${r.name}: ¥${Math.round(r.cost).toLocaleString()}/年 (${r.kwh.toFixed(1)} kWh)</li>`).join("");
+  document.getElementById("all-cost").textContent = "¥" + Math.round(totalCost).toLocaleString();
+  document.getElementById("all-co2").textContent = totalCo2.toFixed(1) + " kg-CO2";
+}
+
+document.getElementById("calc").addEventListener("click", calc);
+document.getElementById("save").addEventListener("click", () => {
+  localStorage.setItem(KEY, JSON.stringify(state));
+  alert("設定を保存しました");
+});
+document.getElementById("reset").addEventListener("click", () => {
+  if (!confirm("既定値に戻します。よろしいですか？")) return;
+  localStorage.removeItem(KEY);
+  state = load();
+  document.getElementById("price").value = state.price;
+  document.getElementById("co2factor").value = state.co2;
+  renderTable();
+  calc();
+});
+document.getElementById("price").addEventListener("input", calc);
+document.getElementById("co2factor").addEventListener("input", calc);
+
+document.getElementById("price").value = state.price;
+document.getElementById("co2factor").value = state.co2;
+renderTable();
+calc();
+</script>
+</body>
+</html>
